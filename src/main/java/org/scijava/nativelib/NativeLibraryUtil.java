@@ -31,8 +31,9 @@ package org.scijava.nativelib;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.Arrays;
-import java.util.LinkedList;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 
@@ -230,9 +231,13 @@ public class NativeLibraryUtil {
 		if (archStr == null)
 			archStr = NativeLibraryUtil.getArchitecture().name().toLowerCase(Locale.ENGLISH);
 
-		// foolproof
-		String fullSearchPath = (searchPath.equals("") || searchPath.endsWith(DELIM) ?
-				searchPath : searchPath + DELIM) + archStr + DELIM;
+		return platformPath(searchPath, archStr);
+	}
+
+	static String platformPath(final String searchPath, final String identifier) {
+		final String root = searchPath == null ? DEFAULT_SEARCH_PATH : searchPath;
+		final String fullSearchPath = (root.isEmpty() || root.endsWith(DELIM) ?
+			root : root + DELIM) + identifier + DELIM;
 		LOGGER.debug("platform specific path is " + fullSearchPath);
 		return fullSearchPath;
 	}
@@ -347,38 +352,40 @@ public class NativeLibraryUtil {
 	{
 		if (Architecture.UNKNOWN == getArchitecture()) {
 			LOGGER.warn("No native library available for this platform.");
+			return false;
 		}
-		else {
-			try {
-				final List<String> libPaths = searchPaths == null ?
-						new LinkedList<String>() :
-						new LinkedList<String>(Arrays.asList(searchPaths));
-				libPaths.add(0, NativeLibraryUtil.DEFAULT_SEARCH_PATH);
-				// for backward compatibility
-				libPaths.add(1, "");
-				libPaths.add(2, "META-INF" + NativeLibraryUtil.DELIM + "lib");
-				// NB: Although the documented behavior of this method is to load
-				// native library from META-INF/lib/, what it actually does is
-				// to load from the root dir. See: https://github.com/scijava/
-				// native-lib-loader/blob/6c303443cf81bf913b1732d42c74544f61aef5d1/
-				// src/main/java/org/scijava/nativelib/NativeLoader.java#L126
+		// Resolve each legacy path only when the extractor needs it.
+		return loadFromPaths(jniExtractor, libName, searchRoots(searchPaths).stream()
+			.map(NativeLibraryUtil::getPlatformLibraryPath).iterator());
+	}
 
-				// search in each path in {natives/, /, META-INF/lib/, ...}
-				for (String libPath : libPaths) {
-					File extracted = jniExtractor.extractJni(
-							NativeLibraryUtil.getPlatformLibraryPath(libPath),
-							libName);
-					if (extracted != null) {
-						System.load(extracted.getAbsolutePath());
-						return true;
-					}
+	static List<String> searchRoots(final String[] searchPaths) {
+		final List<String> roots = new ArrayList<>();
+		roots.add(DEFAULT_SEARCH_PATH);
+		// Older versions searched the JAR root but documented META-INF/lib.
+		roots.add("");
+		roots.add("META-INF/lib");
+		if (searchPaths != null) Collections.addAll(roots, searchPaths);
+		return roots;
+	}
+
+	private static boolean loadFromPaths(final JniExtractor extractor,
+		final String libName, final Iterator<String> paths)
+	{
+		try {
+			while (paths.hasNext()) {
+				final File extracted = extractor.extractJni(paths.next(), libName);
+				if (extracted != null) {
+					System.load(extracted.getAbsolutePath());
+					return true;
 				}
 			}
-			catch (final UnsatisfiedLinkError e) {
-				LOGGER.debug("Problem with library", e);
-			} catch (IOException e) {
-				LOGGER.debug("Problem with extracting the library", e);
-			}
+		}
+		catch (final UnsatisfiedLinkError e) {
+			LOGGER.debug("Problem with library", e);
+		}
+		catch (final IOException e) {
+			LOGGER.debug("Problem with extracting the library", e);
 		}
 		return false;
 	}

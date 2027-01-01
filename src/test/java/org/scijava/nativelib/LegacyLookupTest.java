@@ -95,6 +95,15 @@ public class LegacyLookupTest {
 	}
 
 	@Test
+	public void nullRootUsesTheDocumentedDefaultDirectory() {
+		assertEquals("natives/" + PLATFORM, NativeLibraryUtil.getPlatformLibraryPath(null));
+		final Recorder recorder = new Recorder();
+		assertFalse(NativeLibraryUtil.loadNativeLibrary(recorder, NAME, new String[] { null }));
+		assertEquals(expected("natives/" + PLATFORM, PLATFORM, "META-INF/lib/" + PLATFORM,
+			"natives/" + PLATFORM), recorder.paths);
+	}
+
+	@Test
 	public void extractionAndLinkErrorsStopTheSearch() {
 		for (final boolean io : new boolean[] { true, false }) {
 			final Recorder recorder = new Recorder() {
