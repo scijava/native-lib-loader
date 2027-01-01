@@ -31,10 +31,12 @@ package org.scijava.nativelib;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.Arrays;
-import java.util.LinkedList;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -100,6 +102,7 @@ public class NativeLibraryUtil {
 
 	private static Architecture architecture = Architecture.UNKNOWN;
 	private static String archStr = null;
+	private static volatile PlatformPolicy defaultPlatformPolicy;
 	private static final Logger LOGGER = LoggerFactory.getLogger(
 		"org.scijava.nativelib.NativeLibraryUtil");
 
@@ -109,10 +112,14 @@ public class NativeLibraryUtil {
 	 * @return enumerated architecture value
 	 */
 	public static Architecture getArchitecture() {
+		final String arch = PlatformDetector.property("os.arch").toLowerCase(Locale.ENGLISH);
+		final String name = PlatformDetector.property("os.name").toLowerCase(Locale.ENGLISH);
+		// Built-in policies may fall back here on platforms not handled by the
+		// ABI detector. Missing or denied properties must not authorize a path.
+		if (arch.isEmpty() || name.isEmpty()) return Architecture.UNKNOWN;
 		if (Architecture.UNKNOWN == architecture) {
-			final Processor processor = getProcessor();
+			final Processor processor = getProcessor(arch);
 			if (Processor.UNKNOWN != processor) {
-				final String name = System.getProperty("os.name").toLowerCase(Locale.ENGLISH);
 				if (name.contains("nix") || name.contains("nux")) {
 					if (Processor.INTEL_32 == processor) {
 						architecture = Architecture.LINUX_32;
@@ -168,8 +175,7 @@ public class NativeLibraryUtil {
 				}
 			}
 		}
-		LOGGER.debug("architecture is " + architecture + " os.name is " +
-			System.getProperty("os.name").toLowerCase(Locale.ENGLISH));
+		LOGGER.debug("architecture is " + architecture + " os.name is " + name);
 		return architecture;
 	}
 
@@ -178,12 +184,10 @@ public class NativeLibraryUtil {
 	 *
 	 * @return The processor in use.
 	 */
-	private static Processor getProcessor() {
+	private static Processor getProcessor(final String arch) {
 		Processor processor = Processor.UNKNOWN;
 		int bits;
 
-		// Note that this is actually the architecture of the installed JVM.
-		final String arch = System.getProperty("os.arch").toLowerCase(Locale.ENGLISH);
 
 		if (arch.contains("arm")) {
 			processor = Processor.ARM;
@@ -212,8 +216,7 @@ public class NativeLibraryUtil {
 			}
 			processor = (32 == bits) ? Processor.RISCV_32 : Processor.RISCV_64;
 		}
-		LOGGER.debug("processor is " + processor + " os.arch is " +
-			System.getProperty("os.arch").toLowerCase(Locale.ENGLISH));
+		LOGGER.debug("processor is " + processor + " os.arch is " + arch);
 		return processor;
 	}
 
@@ -227,14 +230,51 @@ public class NativeLibraryUtil {
 	 * @return path
 	 */
 	public static String getPlatformLibraryPath(String searchPath) {
-		if (archStr == null)
-			archStr = NativeLibraryUtil.getArchitecture().name().toLowerCase(Locale.ENGLISH);
+		if (archStr == null) {
+			final Architecture detected = getArchitecture();
+			final String id = detected.name().toLowerCase(Locale.ENGLISH);
+			if (detected == Architecture.UNKNOWN) return platformPath(searchPath, id);
+			archStr = id;
+		}
 
-		// foolproof
-		String fullSearchPath = (searchPath.equals("") || searchPath.endsWith(DELIM) ?
-				searchPath : searchPath + DELIM) + archStr + DELIM;
+		return platformPath(searchPath, archStr);
+	}
+
+	static String platformPath(final String searchPath, final String identifier) {
+		final String root = searchPath == null ? DEFAULT_SEARCH_PATH : searchPath;
+		final String fullSearchPath = (root.isEmpty() || root.endsWith(DELIM) ?
+			root : root + DELIM) + identifier + DELIM;
 		LOGGER.debug("platform specific path is " + fullSearchPath);
 		return fullSearchPath;
+	}
+
+	/**
+	 * Set the resource lookup policy for calls without an explicit policy,
+	 * including the classpath fallback of {@link NativeLoader#loadLibrary(String, String...)}.
+	 * Set this once at application startup, before initializing plugins. Each
+	 * lookup takes a single snapshot. This does not reload native libraries,
+	 * affect independently loaded copies of this class, or change the legacy
+	 * platform accessors. Shared policies must be thread-safe.
+	 *
+	 * @param policy application policy, or null to restore original lookup
+	 */
+	public static void setDefaultPlatformPolicy(final PlatformPolicy policy) {
+		defaultPlatformPolicy = policy;
+	}
+
+	/**
+	 * Lists candidate resource directories without extracting or loading a file.
+	 * For each target in policy order, searches all roots for the canonical ID,
+	 * then its legacy alias if present. Generic arch-any-os-any paths come last.
+	 *
+	 * @param policy explicit selection policy, not null
+	 * @param searchPaths additional roots after natives/, the JAR root and META-INF/lib/
+	 * @return an unmodifiable list of relative directories ending in a slash
+	 */
+	public static List<String> getPlatformLibraryPaths(final PlatformPolicy policy,
+		final String... searchPaths)
+	{
+		return ResourceLookup.paths(Platform.current(), policy, searchPaths);
 	}
 
 	/**
@@ -335,6 +375,39 @@ public class NativeLibraryUtil {
 	}
 
 	/**
+	 * Load a resource using the package implementation version, if present.
+	 *
+	 * @param policy explicit resource policy, not null
+	 * @param libraryJarClass class providing the version and class loader
+	 * @param libName unversioned library name
+	 * @return whether the versioned lookup succeeded
+	 */
+	public static boolean loadVersionedNativeLibrary(final PlatformPolicy policy,
+		final Class<?> libraryJarClass, final String libName)
+	{
+		return loadFromClass(Objects.requireNonNull(policy, "policy"), libraryJarClass,
+			getVersionedLibraryName(libraryJarClass, libName));
+	}
+
+	/**
+	 * Load a classpath resource directly, without trying the system library path.
+	 * Only a null return from the extractor advances to the next directory.
+	 *
+	 * @param policy explicit resource policy, not null
+	 * @param jniExtractor the extractor to use
+	 * @param libName platform-independent library name
+	 * @param searchPaths additional classpath roots
+	 * @return false if absent, extraction failed or the library could not link
+	 * @see #getPlatformLibraryPaths(PlatformPolicy, String...)
+	 */
+	public static boolean loadNativeLibrary(final PlatformPolicy policy,
+		final JniExtractor jniExtractor, final String libName, final String... searchPaths)
+	{
+		return loadResource(Objects.requireNonNull(policy, "policy"), jniExtractor,
+			libName, searchPaths);
+	}
+
+	/**
 	 * Loads the native library.
 	 *
 	 * @param jniExtractor the extractor to use
@@ -345,40 +418,54 @@ public class NativeLibraryUtil {
 	public static boolean loadNativeLibrary(final JniExtractor jniExtractor,
 		final String libName, final String... searchPaths)
 	{
+		return loadResource(null, jniExtractor, libName, searchPaths);
+	}
+
+	// A null internal policy identifies calls through the original signatures.
+	private static boolean loadResource(final PlatformPolicy policy, final JniExtractor jniExtractor,
+		final String libName, final String... searchPaths)
+	{
+		final PlatformPolicy selected = policy != null ? policy : defaultPlatformPolicy;
+		if (selected != null) {
+			return loadFromPaths(jniExtractor, libName,
+				getPlatformLibraryPaths(selected, searchPaths).iterator());
+		}
 		if (Architecture.UNKNOWN == getArchitecture()) {
 			LOGGER.warn("No native library available for this platform.");
+			return false;
 		}
-		else {
-			try {
-				final List<String> libPaths = searchPaths == null ?
-						new LinkedList<String>() :
-						new LinkedList<String>(Arrays.asList(searchPaths));
-				libPaths.add(0, NativeLibraryUtil.DEFAULT_SEARCH_PATH);
-				// for backward compatibility
-				libPaths.add(1, "");
-				libPaths.add(2, "META-INF" + NativeLibraryUtil.DELIM + "lib");
-				// NB: Although the documented behavior of this method is to load
-				// native library from META-INF/lib/, what it actually does is
-				// to load from the root dir. See: https://github.com/scijava/
-				// native-lib-loader/blob/6c303443cf81bf913b1732d42c74544f61aef5d1/
-				// src/main/java/org/scijava/nativelib/NativeLoader.java#L126
+		// Resolve each legacy path only when the extractor needs it.
+		return loadFromPaths(jniExtractor, libName, searchRoots(searchPaths).stream()
+			.map(NativeLibraryUtil::getPlatformLibraryPath).iterator());
+	}
 
-				// search in each path in {natives/, /, META-INF/lib/, ...}
-				for (String libPath : libPaths) {
-					File extracted = jniExtractor.extractJni(
-							NativeLibraryUtil.getPlatformLibraryPath(libPath),
-							libName);
-					if (extracted != null) {
-						System.load(extracted.getAbsolutePath());
-						return true;
-					}
+	static List<String> searchRoots(final String[] searchPaths) {
+		final List<String> roots = new ArrayList<>();
+		roots.add(DEFAULT_SEARCH_PATH);
+		// Older versions searched the JAR root but documented META-INF/lib.
+		roots.add("");
+		roots.add("META-INF/lib");
+		if (searchPaths != null) Collections.addAll(roots, searchPaths);
+		return roots;
+	}
+
+	private static boolean loadFromPaths(final JniExtractor extractor,
+		final String libName, final Iterator<String> paths)
+	{
+		try {
+			while (paths.hasNext()) {
+				final File extracted = extractor.extractJni(paths.next(), libName);
+				if (extracted != null) {
+					System.load(extracted.getAbsolutePath());
+					return true;
 				}
 			}
-			catch (final UnsatisfiedLinkError e) {
-				LOGGER.debug("Problem with library", e);
-			} catch (IOException e) {
-				LOGGER.debug("Problem with extracting the library", e);
-			}
+		}
+		catch (final UnsatisfiedLinkError e) {
+			LOGGER.debug("Problem with library", e);
+		}
+		catch (final IOException e) {
+			LOGGER.debug("Problem with extracting the library", e);
 		}
 		return false;
 	}
@@ -394,8 +481,14 @@ public class NativeLibraryUtil {
 	public static boolean loadNativeLibrary(final Class<?> libraryJarClass,
 		final String libName)
 	{
+		return loadFromClass(null, libraryJarClass, libName);
+	}
+
+	private static boolean loadFromClass(final PlatformPolicy policy,
+		final Class<?> libraryJarClass, final String libName)
+	{
 		try {
-			return NativeLibraryUtil.loadNativeLibrary(new DefaultJniExtractor(libraryJarClass), libName);
+			return loadResource(policy, new DefaultJniExtractor(libraryJarClass), libName);
 		}
 		catch (final IOException e) {
 			LOGGER.debug("IOException creating DefaultJniExtractor", e);

@@ -36,6 +36,7 @@
 package org.scijava.nativelib;
 
 import java.io.IOException;
+import java.util.Objects;
 
 /**
  * Provides a means of loading JNI libraries which are stored within a jar.
@@ -130,13 +131,37 @@ public class NativeLoader {
 	public static void loadLibrary(final String libName,
 		final String... searchPaths) throws IOException
 	{
+		load(null, libName, searchPaths);
+	}
+
+	/**
+	 * Try {@link System#loadLibrary(String)} first. Only if it fails with a
+	 * link error is the policy invoked to select a classpath resource.
+	 *
+	 * @param policy explicit resource policy, not null
+	 * @param libName platform-independent library name
+	 * @param searchPaths additional classpath roots
+	 * @throws IOException if neither lookup succeeds
+	 */
+	public static void loadLibrary(final PlatformPolicy policy,
+		final String libName, final String... searchPaths) throws IOException
+	{
+		load(Objects.requireNonNull(policy, "policy"), libName, searchPaths);
+	}
+
+	private static void load(final PlatformPolicy policy, final String libName,
+		final String[] searchPaths) throws IOException
+	{
 		try {
-			// try to load library from classpath
 			System.loadLibrary(libName);
 		}
 		catch (final UnsatisfiedLinkError e) {
-			if (NativeLibraryUtil.loadNativeLibrary(jniExtractor, libName,
-				searchPaths)) return;
+			// NativeLoader may be defined by a plugin while NativeLibraryUtil
+			// is supplied by its parent. Only public methods work across that boundary.
+			final boolean loaded = policy == null ?
+				NativeLibraryUtil.loadNativeLibrary(jniExtractor, libName, searchPaths) :
+				NativeLibraryUtil.loadNativeLibrary(policy, jniExtractor, libName, searchPaths);
+			if (loaded) return;
 			throw new IOException("Couldn't load library library " + libName, e);
 		}
 	}
