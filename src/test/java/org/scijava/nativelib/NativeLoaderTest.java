@@ -63,7 +63,7 @@ public class NativeLoaderTest {
 			// with a dummy binary in it
 			File source = new File(String.format("natives/%s/%s",
 				NativeLibraryUtil.getArchitecture().name().toLowerCase(Locale.ENGLISH),
-				NativeLibraryUtil.getPlatformLibraryName("dummy")));
+				System.mapLibraryName("dummy")));
 			JarEntry entry = new JarEntry(source.getPath().replace("\\", "/"));
 			entry.setTime(System.currentTimeMillis());
 			target.putNextEntry(entry);
