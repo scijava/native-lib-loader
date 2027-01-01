@@ -45,7 +45,10 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.URL;
 import java.net.URLConnection;
+import java.nio.file.Files;
 import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -63,7 +66,9 @@ public abstract class BaseJniExtractor implements JniExtractor {
 	private static final String LEFTOVER_MIN_AGE = "org.scijava.nativelib.leftoverMinAgeMs";
 	private static final long LEFTOVER_MIN_AGE_DEFAULT = 5 * 60 * 1000; // 5 minutes
 
-	private Class<?> libraryJarClass;
+	private final Class<?> libraryJarClass;
+	// Guarded by extractResource. Keep only the URL text, not an open connection.
+	private final Map<File, String> extracted = new HashMap<>();
 
 	/**
 	 * We use a resource path of the form META-INF/lib/${mx.sysinfo}/ This way
@@ -71,18 +76,14 @@ public abstract class BaseJniExtractor implements JniExtractor {
 	 * interfering with each other And by setting mx.sysinfo the jvm can pick the
 	 * native libraries appropriate for itself.
 	 */
-	private String[] nativeResourcePaths;
+	private final String[] nativeResourcePaths;
 
 	public BaseJniExtractor() throws IOException {
-		init(null);
+		this(null);
 	}
 
 	public BaseJniExtractor(final Class<?> libraryJarClass) throws IOException {
-		init(libraryJarClass);
-	}
-
-	private void init(final Class<?> libraryJarClass) {
-		this.libraryJarClass = libraryJarClass;
+		this.libraryJarClass = libraryJarClass == null ? getClass() : libraryJarClass;
 
 		final String mxSysInfo = MxSysInfo.getMxSysInfo();
 
@@ -153,11 +154,6 @@ public abstract class BaseJniExtractor implements JniExtractor {
 		 * handled correctly. if we don't find a .jnilib, try .dylib instead.
 		 */
 		URL lib = null;
-
-		// if no class specified look for resources in the jar of this class
-		if (null == libraryJarClass) {
-			libraryJarClass = this.getClass();
-		}
 
 		// foolproof
 		String combinedPath = (libPath.equals("") || libPath.endsWith(NativeLibraryUtil.DELIM) ?
@@ -231,7 +227,8 @@ public abstract class BaseJniExtractor implements JniExtractor {
 					if (lib != null) break;
 				}
 				if (lib != null) {
-					extractResource(getNativeDir(), lib, line);
+					// Keep dependencies beside the JNI library, including in webapps.
+					extractResource(getJniDir(), lib, line);
 				}
 				else {
 					throw new IOException("Couldn't find native library " + line +
@@ -256,36 +253,39 @@ public abstract class BaseJniExtractor implements JniExtractor {
 	 * @return the extracted file
 	 * @throws IOException
 	 */
-	File extractResource(final File dir, final URL resource,
+	synchronized File extractResource(final File dir, final URL resource,
 		final String outputName) throws IOException
 	{
-		InputStream in = null;
-		try {
-			URLConnection connection = resource.openConnection();
-			connection.setUseCaches(false);
-			in = connection.getInputStream();
-			// TODO there's also a getResourceAsStream
-
-			// make a lib file with exactly the same lib name
-			final File outfile = new File(getJniDir(), outputName);
-			debug("Extracting '" + resource + "' to '" +
-				outfile.getAbsolutePath() + "'");
-
-			// copy resource stream to temporary file
-			FileOutputStream out = null;
-			try {
-				out = new FileOutputStream(outfile);
-				copy(in, out);
-			} finally {
-				if (out != null) { out.close(); }
+		// The JVM may already have mapped this path. Never truncate it or
+		// silently reuse it for another build selected by a different policy.
+		final File outfile = new File(dir, outputName).getCanonicalFile();
+		final String source = resource.toExternalForm();
+		final String previous = extracted.get(outfile);
+		if (previous != null) {
+			if (!previous.equals(source)) {
+				throw new IOException("Different resource already extracted as " + outputName);
 			}
-
-			// note that this doesn't always work:
-			outfile.deleteOnExit();
-
+			if (!outfile.isFile()) throw new IOException("Missing extracted library " + outputName);
 			return outfile;
-		} finally {
-			if (in != null) { in.close(); }
+		}
+
+		// Publish only a complete copy. A failed read must not reserve the name.
+		final File staging = File.createTempFile("jni-", ".part", dir);
+		try {
+			final URLConnection connection = resource.openConnection();
+			connection.setUseCaches(false);
+			try (InputStream in = connection.getInputStream();
+				OutputStream out = new FileOutputStream(staging))
+			{
+				copy(in, out);
+			}
+			Files.move(staging.toPath(), outfile.toPath());
+			extracted.put(outfile, source);
+			outfile.deleteOnExit();
+			return outfile;
+		}
+		finally {
+			staging.delete();
 		}
 	}
 

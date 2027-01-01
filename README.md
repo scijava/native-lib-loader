@@ -76,3 +76,73 @@ simply do like this ...
 ```Java
 NativeLoader.loadLibrary("awesome");
 ```
+
+### Opt in to Linux ABI-aware resources
+
+For a JAR supporting glibc and musl on Linux x86-64, keep the existing
+file for older clients and add the musl build alongside it:
+
+```text
+natives/linux_64/libawesome.so
+natives/x86_64-unknown-linux-musl/libawesome.so
+```
+
+Older loaders and unmodified legacy lookups still select `linux_64` even on
+musl. To opt in for one call, use a policy as the first argument:
+
+```java
+// Try System.loadLibrary first, then look for a resource.
+NativeLoader.loadLibrary(PlatformPolicy.STRICT, "awesome");
+
+// Alternatively, skip system lookup and use a particular class loader.
+boolean loaded = NativeLibraryUtil.loadNativeLibrary(PlatformPolicy.STRICT,
+    new DefaultJniExtractor(MyClass.class), "awesome");
+```
+
+Both policies use the running process's executable mappings and the optional
+`LIBC` field of the JDK `release` file. They do not identify the host distro.
+On Linux x86-64 and AArch64 the order is as follows (substitute `aarch64`
+for `x86_64` and `linux_arm64` for `linux_64` on AArch64):
+
+| Environment | Resource directories, in order |
+| --- | --- |
+| glibc | `x86_64-unknown-linux-gnu`, `linux_64`, `x86_64-any-linux-any` |
+| musl | `x86_64-unknown-linux-musl`, `x86_64-any-linux-any` |
+| Missing evidence | `STRICT`: generic `any` only; `COMPATIBLE`: assume glibc |
+| Conflicting evidence | Both: generic `any` only |
+
+Only use the `any` directory for a build verified across environments.
+Treating legacy names as GNU aliases is a migration convention, not proof of
+compatibility. Move private musl builds out of the old directories before
+opting in. Other platforms retain their original lookup with either built-in
+policy. Policies do not control system libraries, dependencies resolved by
+the OS, or `extractRegistered()`.
+
+For each directory, all roots are searched in order: `natives/`, the JAR
+root, `META-INF/lib/`, then additional roots. Only an absent resource
+advances the search. Extraction or linking errors stop it. To inspect paths
+without loading anything, or supply a target not known to the detector:
+
+```java
+PlatformPolicy target = p -> new Platform[] {
+    Platform.parse("loongarch64-unknown-linux-gnu")
+};
+List<String> paths = NativeLibraryUtil.getPlatformLibraryPaths(target, "extra");
+```
+
+Custom policies return complete targets in preference order. Each target's
+legacy alias follows it; generic directories come last. Authorize only
+compatible targets: a wrong ABI can load successfully and crash later.
+Direct `extractJni(path, name)` still uses the given path literally.
+
+The built-in extractors publish each output file once per extractor. Requests
+for the same resource URL reuse that file. A different URL targeting the same
+filename in the same directory fails with an extraction error rather than
+replacing a potentially mapped library. This also applies to pre-extracted
+dependencies. Select the build before loading; changing policies cannot rebind
+JNI methods. Custom extractors must protect their own output files.
+
+The original method signatures are unchanged. A bare `null` in place of a
+library name (e.g. `NativeLoader.loadLibrary(null, "extra")`) is ambiguous
+when recompiling against the new overloads. Supply a non-null library name;
+`(String[]) null` still means no additional search roots.

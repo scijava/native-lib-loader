@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -359,6 +360,39 @@ public class NativeLibraryUtil {
 	}
 
 	/**
+	 * Load a resource using the package implementation version, if present.
+	 *
+	 * @param policy explicit resource policy, not null
+	 * @param libraryJarClass class providing the version and class loader
+	 * @param libName unversioned library name
+	 * @return whether the versioned lookup succeeded
+	 */
+	public static boolean loadVersionedNativeLibrary(final PlatformPolicy policy,
+		final Class<?> libraryJarClass, final String libName)
+	{
+		return loadFromClass(Objects.requireNonNull(policy, "policy"), libraryJarClass,
+			getVersionedLibraryName(libraryJarClass, libName));
+	}
+
+	/**
+	 * Load a classpath resource directly, without trying the system library path.
+	 * Only a null return from the extractor advances to the next directory.
+	 *
+	 * @param policy explicit resource policy, not null
+	 * @param jniExtractor the extractor to use
+	 * @param libName platform-independent library name
+	 * @param searchPaths additional classpath roots
+	 * @return false if absent, extraction failed or the library could not link
+	 * @see #getPlatformLibraryPaths(PlatformPolicy, String...)
+	 */
+	public static boolean loadNativeLibrary(final PlatformPolicy policy,
+		final JniExtractor jniExtractor, final String libName, final String... searchPaths)
+	{
+		return loadResource(Objects.requireNonNull(policy, "policy"), jniExtractor,
+			libName, searchPaths);
+	}
+
+	/**
 	 * Loads the native library.
 	 *
 	 * @param jniExtractor the extractor to use
@@ -369,6 +403,17 @@ public class NativeLibraryUtil {
 	public static boolean loadNativeLibrary(final JniExtractor jniExtractor,
 		final String libName, final String... searchPaths)
 	{
+		return loadResource(null, jniExtractor, libName, searchPaths);
+	}
+
+	// A null internal policy identifies calls through the original signatures.
+	private static boolean loadResource(final PlatformPolicy policy, final JniExtractor jniExtractor,
+		final String libName, final String... searchPaths)
+	{
+		if (policy != null) {
+			return loadFromPaths(jniExtractor, libName,
+				getPlatformLibraryPaths(policy, searchPaths).iterator());
+		}
 		if (Architecture.UNKNOWN == getArchitecture()) {
 			LOGGER.warn("No native library available for this platform.");
 			return false;
@@ -420,8 +465,14 @@ public class NativeLibraryUtil {
 	public static boolean loadNativeLibrary(final Class<?> libraryJarClass,
 		final String libName)
 	{
+		return loadFromClass(null, libraryJarClass, libName);
+	}
+
+	private static boolean loadFromClass(final PlatformPolicy policy,
+		final Class<?> libraryJarClass, final String libName)
+	{
 		try {
-			return NativeLibraryUtil.loadNativeLibrary(new DefaultJniExtractor(libraryJarClass), libName);
+			return loadResource(policy, new DefaultJniExtractor(libraryJarClass), libName);
 		}
 		catch (final IOException e) {
 			LOGGER.debug("IOException creating DefaultJniExtractor", e);
