@@ -110,10 +110,14 @@ public class NativeLibraryUtil {
 	 * @return enumerated architecture value
 	 */
 	public static Architecture getArchitecture() {
+		final String arch = PlatformDetector.property("os.arch").toLowerCase(Locale.ENGLISH);
+		final String name = PlatformDetector.property("os.name").toLowerCase(Locale.ENGLISH);
+		// Built-in policies may fall back here on platforms not handled by the
+		// ABI detector. Missing or denied properties must not authorize a path.
+		if (arch.isEmpty() || name.isEmpty()) return Architecture.UNKNOWN;
 		if (Architecture.UNKNOWN == architecture) {
-			final Processor processor = getProcessor();
+			final Processor processor = getProcessor(arch);
 			if (Processor.UNKNOWN != processor) {
-				final String name = System.getProperty("os.name").toLowerCase(Locale.ENGLISH);
 				if (name.contains("nix") || name.contains("nux")) {
 					if (Processor.INTEL_32 == processor) {
 						architecture = Architecture.LINUX_32;
@@ -169,8 +173,7 @@ public class NativeLibraryUtil {
 				}
 			}
 		}
-		LOGGER.debug("architecture is " + architecture + " os.name is " +
-			System.getProperty("os.name").toLowerCase(Locale.ENGLISH));
+		LOGGER.debug("architecture is " + architecture + " os.name is " + name);
 		return architecture;
 	}
 
@@ -179,12 +182,10 @@ public class NativeLibraryUtil {
 	 *
 	 * @return The processor in use.
 	 */
-	private static Processor getProcessor() {
+	private static Processor getProcessor(final String arch) {
 		Processor processor = Processor.UNKNOWN;
 		int bits;
 
-		// Note that this is actually the architecture of the installed JVM.
-		final String arch = System.getProperty("os.arch").toLowerCase(Locale.ENGLISH);
 
 		if (arch.contains("arm")) {
 			processor = Processor.ARM;
@@ -213,8 +214,7 @@ public class NativeLibraryUtil {
 			}
 			processor = (32 == bits) ? Processor.RISCV_32 : Processor.RISCV_64;
 		}
-		LOGGER.debug("processor is " + processor + " os.arch is " +
-			System.getProperty("os.arch").toLowerCase(Locale.ENGLISH));
+		LOGGER.debug("processor is " + processor + " os.arch is " + arch);
 		return processor;
 	}
 
@@ -228,8 +228,12 @@ public class NativeLibraryUtil {
 	 * @return path
 	 */
 	public static String getPlatformLibraryPath(String searchPath) {
-		if (archStr == null)
-			archStr = NativeLibraryUtil.getArchitecture().name().toLowerCase(Locale.ENGLISH);
+		if (archStr == null) {
+			final Architecture detected = getArchitecture();
+			final String id = detected.name().toLowerCase(Locale.ENGLISH);
+			if (detected == Architecture.UNKNOWN) return platformPath(searchPath, id);
+			archStr = id;
+		}
 
 		return platformPath(searchPath, archStr);
 	}
@@ -240,6 +244,21 @@ public class NativeLibraryUtil {
 			root : root + DELIM) + identifier + DELIM;
 		LOGGER.debug("platform specific path is " + fullSearchPath);
 		return fullSearchPath;
+	}
+
+	/**
+	 * Lists candidate resource directories without extracting or loading a file.
+	 * For each target in policy order, searches all roots for the canonical ID,
+	 * then its legacy alias if present. Generic arch-any-os-any paths come last.
+	 *
+	 * @param policy explicit selection policy, not null
+	 * @param searchPaths additional roots after natives/, the JAR root and META-INF/lib/
+	 * @return an unmodifiable list of relative directories ending in a slash
+	 */
+	public static List<String> getPlatformLibraryPaths(final PlatformPolicy policy,
+		final String... searchPaths)
+	{
+		return ResourceLookup.paths(Platform.current(), policy, searchPaths);
 	}
 
 	/**

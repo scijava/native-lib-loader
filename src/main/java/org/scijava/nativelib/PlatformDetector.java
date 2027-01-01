@@ -65,7 +65,7 @@ final class PlatformDetector {
 			"/proc/self/maps", property("java.home"));
 	}
 
-	private static String property(final String name) {
+	static String property(final String name) {
 		try {
 			return System.getProperty(name, "");
 		}
