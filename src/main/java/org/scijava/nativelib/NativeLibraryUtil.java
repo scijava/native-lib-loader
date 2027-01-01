@@ -102,6 +102,7 @@ public class NativeLibraryUtil {
 
 	private static Architecture architecture = Architecture.UNKNOWN;
 	private static String archStr = null;
+	private static volatile PlatformPolicy defaultPlatformPolicy;
 	private static final Logger LOGGER = LoggerFactory.getLogger(
 		"org.scijava.nativelib.NativeLibraryUtil");
 
@@ -245,6 +246,20 @@ public class NativeLibraryUtil {
 			root : root + DELIM) + identifier + DELIM;
 		LOGGER.debug("platform specific path is " + fullSearchPath);
 		return fullSearchPath;
+	}
+
+	/**
+	 * Set the resource lookup policy for calls without an explicit policy,
+	 * including the classpath fallback of {@link NativeLoader#loadLibrary(String, String...)}.
+	 * Set this once at application startup, before initializing plugins. Each
+	 * lookup takes a single snapshot. This does not reload native libraries,
+	 * affect independently loaded copies of this class, or change the legacy
+	 * platform accessors. Shared policies must be thread-safe.
+	 *
+	 * @param policy application policy, or null to restore original lookup
+	 */
+	public static void setDefaultPlatformPolicy(final PlatformPolicy policy) {
+		defaultPlatformPolicy = policy;
 	}
 
 	/**
@@ -410,9 +425,10 @@ public class NativeLibraryUtil {
 	private static boolean loadResource(final PlatformPolicy policy, final JniExtractor jniExtractor,
 		final String libName, final String... searchPaths)
 	{
-		if (policy != null) {
+		final PlatformPolicy selected = policy != null ? policy : defaultPlatformPolicy;
+		if (selected != null) {
 			return loadFromPaths(jniExtractor, libName,
-				getPlatformLibraryPaths(policy, searchPaths).iterator());
+				getPlatformLibraryPaths(selected, searchPaths).iterator());
 		}
 		if (Architecture.UNKNOWN == getArchitecture()) {
 			LOGGER.warn("No native library available for this platform.");

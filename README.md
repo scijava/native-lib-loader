@@ -146,3 +146,27 @@ The original method signatures are unchanged. A bare `null` in place of a
 library name (e.g. `NativeLoader.loadLibrary(null, "extra")`) is ambiguous
 when recompiling against the new overloads. Supply a non-null library name;
 `(String[]) null` still means no additional search roots.
+
+### Application-wide migration
+
+An application can opt existing callers into the new lookup at startup,
+before initializing plugins. No new system property is consulted.
+
+```java
+NativeLibraryUtil.setDefaultPlatformPolicy(PlatformPolicy.STRICT);
+```
+
+Calls that explicitly pass a policy use only that policy. Otherwise both
+`NativeLoader` and `NativeLibraryUtil` use the application default for JAR
+lookup, including the versioned and legacy class-based entry points. Without
+an application default (or after `setDefaultPlatformPolicy(null)`), the
+original signatures only search the original platform directories.
+
+The default belongs to the defining class loader of `NativeLibraryUtil`.
+Plugins sharing that class see the same setting and can also change it;
+plugins with their own copy do not inherit it. Set it once, not around
+individual calls. A lookup snapshots the default once; changing it does not
+reload any libraries. Use thread-safe policies that do not retain shorter-lived
+plugin class loaders. Custom extractors must return `null` on a missing path
+to continue the search. The original `getArchitecture()` and singular
+`getPlatformLibraryPath()` remain unchanged.
